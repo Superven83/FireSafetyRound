@@ -1,0 +1,6 @@
+{
+  "appId": "com.northernmarine.fireround",
+  "appName": "Fire Safety Round",
+  "webDir": "www",
+  "android": { "allowMixedContent": true }
+}
