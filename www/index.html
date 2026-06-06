@@ -198,7 +198,7 @@
       </div>
     </div>
     <div class="spacer"></div>
-    <div class="smallnote">Offline tool · stored on this device only · no internet required<br>build v3.3 · APK native-cam</div>
+    <div class="smallnote">Offline tool · stored on this device only · no internet required<br>build v3.4 · APK pdf+cam</div>
   </section>
 
   <!-- SCAN -->
@@ -317,7 +317,8 @@
     <div class="topbar"><button class="back" onclick="App.show('history'); App.renderHistory()">‹</button><h2>Round Detail</h2></div>
     <div id="hd-body"></div>
     <div class="stack" style="margin-top:8px">
-      <button class="btn btn-go" id="hd-pdf">📄  Open / Send PDF</button>
+      <button class="btn btn-go" id="hd-pdf-open">📄  Open PDF (view / print)</button>
+      <button class="btn btn-blue" id="hd-pdf-send">📤  Send PDF</button>
       <button class="btn btn-red" id="hd-del">Delete this round</button>
     </div>
   </section>
@@ -13276,17 +13277,25 @@ const App = (()=>{
     enterObsComment();
     show("obs");
   }
+  function isNative(){ return !!(window.Capacitor && Capacitor.isNativePlatform && Capacitor.isNativePlatform()); }
+  function plug(name){ return (window.Capacitor && Capacitor.Plugins && Capacitor.Plugins[name]) || null; }
+
   async function addObsPhoto(){       // "Add / Retake photo"
-    // In the installed app: use the phone's NATIVE camera. It resizes the photo itself (1280px),
-    // so the browser never decodes a 12MP image -> no memory build-up -> no photo limit, ever.
-    if(window.Capacitor && Capacitor.isNativePlatform && Capacitor.isNativePlatform() && Capacitor.Plugins && Capacitor.Plugins.Camera){
+    if(isNative() && plug("Camera")){
+      // Installed app: release the WebView scanner camera FIRST, then use the native camera.
+      // The native camera resizes the photo itself (1280px) and runs as a separate activity,
+      // so the browser never decodes a 12MP image -> no memory limit, no photo ceiling.
       try{
-        const photo = await Capacitor.Plugins.Camera.getPhoto({ quality:55, width:1280, correctOrientation:true, resultType:"dataUrl", source:"CAMERA" });
-        if(photo && photo.dataUrl){ pendingPhoto = photo.dataUrl; enterObsComment(); }
-      }catch(e){ /* user cancelled */ }
+        pauseScan();
+        stopCamera();                 // fully release the scanner camera so the native one opens cleanly
+        await new Promise(r=>setTimeout(r,150));
+        const photo = await plug("Camera").getPhoto({ quality:55, width:1280, correctOrientation:true, resultType:"dataUrl", source:"CAMERA" });
+        if(photo && photo.dataUrl){ pendingPhoto = photo.dataUrl; }
+      }catch(e){ /* user cancelled or error */ }
+      enterObsComment();              // scanner camera is re-acquired fresh when we return to the scan view
       return;
     }
-    // Browser fallback (when opened as a web page)
+    // Browser fallback (opened as a web page)
     needResume=true;
     document.getElementById("photofile").click();
   }
@@ -13545,7 +13554,8 @@ const App = (()=>{
       }
     }
     document.getElementById("hd-body").innerHTML=h;
-    document.getElementById("hd-pdf").onclick=()=>makePDFfor(r,"share");
+    document.getElementById("hd-pdf-open").onclick=()=>makePDFfor(r,"open");
+    document.getElementById("hd-pdf-send").onclick=()=>makePDFfor(r,"share");
     document.getElementById("hd-del").onclick=async()=>{ if(confirm("Delete this round permanently?")){
       for(const o of r.observations){ if(o.photoId){ try{ await DB.del("photos",o.photoId); }catch(e){} } }
       await DB.del("rounds",id); show("history"); renderHistory();
@@ -13665,6 +13675,27 @@ const App = (()=>{
     doc.setTextColor(20,20,20); doc.text("Patrolman signature", W-M-55, y+20);
 
     const fname="FireRound_"+s.getFullYear()+pad(s.getMonth()+1)+pad(s.getDate())+"_"+pad(s.getHours())+pad(s.getMinutes())+".pdf";
+
+    // Installed app: write the PDF to the device, then open it in a viewer or share it natively.
+    if(isNative() && plug("Filesystem")){
+      try{
+        const b64=doc.output("datauristring").split(",")[1];   // base64 of the PDF
+        const Filesystem=plug("Filesystem");
+        await Filesystem.writeFile({ path:fname, data:b64, directory:"CACHE", recursive:true });
+        const { uri } = await Filesystem.getUri({ path:fname, directory:"CACHE" });
+        if(mode==="share"){
+          if(plug("Share")){ await plug("Share").share({ title:"Fire & Safety Round", text:"Fire & Safety Round report", url:uri, dialogTitle:"Send report" }); }
+          else { toast("Share not available", "warn"); }
+        }else{   // "open" (view / print)
+          if(plug("FileOpener")){ await plug("FileOpener").open({ filePath:uri, contentType:"application/pdf" }); }
+          else if(plug("Share")){ await plug("Share").share({ url:uri }); }
+          else { toast("Cannot open PDF", "warn"); }
+        }
+      }catch(e){ toast("PDF error: "+(e && e.message ? e.message : e), "err"); }
+      return;
+    }
+
+    // Browser fallback
     const blob=doc.output("blob");
     if(mode==="share" && navigator.canShare){
       const file=new File([blob],fname,{type:"application/pdf"});
